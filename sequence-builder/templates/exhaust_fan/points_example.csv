@@ -1,0 +1,7 @@
+reference name;expander;input number;input type;sensor type;output number;output type;address;communications enabled
+efss;0;;;;1;1;;
+ef_vfd;0;;;;2;1;;
+ef_amps;0;1;7;1;;;;
+m087;0;2;1;;;;;
+oat;;;;;;;exp:#dh1_oa_conditions/temperature;true
+bni_rem_ss;;;;;;;bacnet://DEVICE/BV:1001;true
