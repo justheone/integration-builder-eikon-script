@@ -102,6 +102,7 @@ def replaceTokens(String s, Map values){
 }
 
 missingTokens = new TreeSet<String>();
+missingFiles = [];
 def noteMissing(String s){
   if (s!=null){
     Matcher m = Pattern.compile("\\{([A-Za-z0-9_]++)\\}").matcher(s);
@@ -121,6 +122,7 @@ def generate(String eqType, Set<String> options, Map values){
     }
     if (!Files.exists(sec.file)){
       println("MISSING template: "+sec.file);
+      missingFiles.add(sec.file.getFileName().toString());
       continue;
     }
     String path = sec.file.toString();
@@ -224,8 +226,12 @@ genButton.addActionListener({ e ->
       }
     }
     missingTokens.clear();
+    missingFiles.clear();
     int n = generate(typeBox.getSelectedItem().toString(), opts, values);
     String msg = "Placed "+n+" section(s).";
+    if (!missingFiles.isEmpty()){
+      msg += "\nTemplate files not found in "+sbTemplates.resolve(typeBox.getSelectedItem().toString())+":\n  "+missingFiles.join("\n  ");
+    }
     if (!missingTokens.isEmpty()){
       msg += "\nTokens without a value: "+missingTokens.join(", ");
     }
