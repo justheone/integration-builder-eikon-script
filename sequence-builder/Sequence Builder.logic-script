@@ -158,6 +158,110 @@ def generate(String eqType, Set<String> options, Map values){
   return placed;
 }
 
+// ---------------- Point table ----------------
+// CSV with a header row. One column must be "reference name"; every other
+// column header is an EIKON property name exactly as Property Dump prints it,
+// e.g. expander, input number, input type, sensor type, output number,
+// output type, actuator type, address, default value, display name.
+// Empty cells are skipped. Separator is ';' or ',' (taken from the header).
+def splitCsv(String line, String sep){
+  def out = [];
+  StringBuilder cur = new StringBuilder();
+  boolean q = false;
+  for (int i=0;i<line.length();i++){
+    char ch = line.charAt(i);
+    if (ch=='"' as char){
+      if (q && i+1<line.length() && line.charAt(i+1)=='"' as char){ cur.append('"'); i++; }
+      else { q = !q; }
+    }else if (!q && String.valueOf(ch)==sep){
+      out.add(cur.toString().trim()); cur.setLength(0);
+    }else{
+      cur.append(ch);
+    }
+  }
+  out.add(cur.toString().trim());
+  return out;
+}
+
+def readPointTable(Path f){
+  def lines = Files.readAllLines(f, java.nio.charset.StandardCharsets.UTF_8).findAll { it.trim() && !it.trim().startsWith("#") };
+  if (lines.isEmpty()){
+    return [];
+  }
+  String header = lines[0];
+  if (header.length()>0 && header.charAt(0)==(char)0xFEFF){
+    header = header.substring(1);
+  }
+  String sep = header.contains(";") ? ";" : ",";
+  def cols = splitCsv(header, sep).collect { it.toLowerCase() };
+  int refCol = cols.findIndexOf { it=='reference name' || it=='ref' || it=='reference_name' };
+  if (refCol<0){
+    throw new IllegalArgumentException("Point table needs a 'reference name' column.");
+  }
+  def rows = [];
+  for (int i=1;i<lines.size();i++){
+    def cells = splitCsv(lines[i], sep);
+    def row = [:];
+    for (int c=0;c<cols.size() && c<cells.size();c++){
+      if (c!=refCol && cells[c]!=''){
+        row[cols[c]] = cells[c];
+      }
+    }
+    if (refCol<cells.size() && cells[refCol]!=''){
+      rows.add([ref:cells[refCol], props:row, line:i+1]);
+    }
+  }
+  return rows;
+}
+
+// Converts the text from the table to the type of the property's current value.
+def convertValue(def current, String text){
+  if (current instanceof Boolean){
+    return text.equalsIgnoreCase("true") || text=="1" || text.equalsIgnoreCase("yes") || text.equalsIgnoreCase("evet");
+  }
+  if (current instanceof Integer || current instanceof Long || current instanceof Short){
+    return Integer.parseInt(text);
+  }
+  if (current instanceof Number){
+    return Double.parseDouble(text.replace(',', '.'));
+  }
+  return text;
+}
+
+def applyPointTable(Path f){
+  def rows = readPointTable(f);
+  def byRef = [:];
+  for (def mb : logic.microblocks()){
+    try{
+      byRef[mb.prop.'reference name'.toString().toLowerCase()] = mb;
+    }catch(Throwable t){}
+  }
+  def report = [];
+  int set = 0;
+  for (def r : rows){
+    def mb = byRef[r.ref.toLowerCase()];
+    if (mb==null){
+      report.add("line "+r.line+": no microblock with reference name '"+r.ref+"'");
+      continue;
+    }
+    def names = mb.propNames.collect { it.toString() };
+    r.props.each { String k, String v ->
+      if (!names.contains(k)){
+        report.add("line "+r.line+": '"+r.ref+"' ("+mb.type+") has no property '"+k+"'");
+        return;
+      }
+      try{
+        mb.prop."$k" = convertValue(mb.prop."$k", v);
+        set++;
+      }catch(Throwable t){
+        report.add("line "+r.line+": could not set "+r.ref+"."+k+" = "+v+" ("+t.getMessage()+")");
+      }
+    }
+  }
+  report.each { println(it) };
+  return [set:set, problems:report];
+}
+
 // ---------------- GUI ----------------
 def types = listTypes();
 if (types.isEmpty()){
@@ -179,6 +283,17 @@ JPanel optionPanel = new JPanel();
 optionPanel.setLayout(new BoxLayout(optionPanel, BoxLayout.Y_AXIS));
 JTextArea valuesArea = new JTextArea("# KEY=value, one per line\n", 6, 30);
 def optionBoxes = [];
+JTextField pointField = new JTextField("", 20);
+JButton pointBrowse = new JButton("...");
+pointBrowse.addActionListener({ e ->
+  JFileChooser fc = new JFileChooser(sbRoot.toFile());
+  if (fc.showOpenDialog(frame)==JFileChooser.APPROVE_OPTION){
+    pointField.setText(fc.getSelectedFile().toString());
+  }
+} as ActionListener);
+JPanel pointPanel = new JPanel(new BorderLayout());
+pointPanel.add(pointField, BorderLayout.CENTER);
+pointPanel.add(pointBrowse, BorderLayout.EAST);
 
 def refreshOptions = {
   optionPanel.removeAll();
@@ -209,7 +324,9 @@ c.gridx=0; c.gridy=1; panel.add(new JLabel("Equipment name {EQUIP}"), c);
 c.gridx=1; panel.add(nameField, c);
 c.gridx=0; c.gridy=2; panel.add(new JLabel("Options"), c);
 c.gridx=1; panel.add(optionPanel, c);
-c.gridx=0; c.gridy=3; panel.add(new JLabel("Values"), c);
+c.gridx=0; c.gridy=3; panel.add(new JLabel("Point table (CSV, optional)"), c);
+c.gridx=1; panel.add(pointPanel, c);
+c.gridx=0; c.gridy=4; panel.add(new JLabel("Values"), c);
 c.gridx=1; c.fill = GridBagConstraints.BOTH; c.weightx=1; c.weighty=1;
 panel.add(new JScrollPane(valuesArea), c);
 c.fill = GridBagConstraints.HORIZONTAL; c.weighty=0;
@@ -229,6 +346,14 @@ genButton.addActionListener({ e ->
     missingFiles.clear();
     int n = generate(typeBox.getSelectedItem().toString(), opts, values);
     String msg = "Placed "+n+" section(s).";
+    String pt = pointField.getText().trim();
+    if (!pt.isEmpty()){
+      def res = applyPointTable(Paths.get(pt));
+      msg += "\nPoint table: "+res.set+" value(s) set.";
+      if (!res.problems.isEmpty()){
+        msg += "\n"+res.problems.size()+" problem(s), first ones:\n  "+res.problems.take(8).join("\n  ");
+      }
+    }
     if (!missingFiles.isEmpty()){
       msg += "\nTemplate files not found in "+sbTemplates.resolve(typeBox.getSelectedItem().toString())+":\n  "+missingFiles.join("\n  ");
     }
@@ -242,9 +367,9 @@ genButton.addActionListener({ e ->
     JOptionPane.showMessageDialog(frame, "Error: "+t.toString()+"\nSee the Output pane for details.");
   }
 } as ActionListener);
-c.gridx=1; c.gridy=4; panel.add(genButton, c);
+c.gridx=1; c.gridy=5; panel.add(genButton, c);
 
 frame.getContentPane().add(panel);
-frame.setSize(520, 460);
+frame.setSize(560, 500);
 frame.setLocationRelativeTo(null);
 frame.setVisible(true);

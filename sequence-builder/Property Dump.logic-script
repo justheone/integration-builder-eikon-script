@@ -1,0 +1,27 @@
+/*
+  Property Dump (diagnostic)
+  Open a program in EIKON, then run this script. For every microblock that has
+  an I/O number or a network address property, it prints the type, reference
+  name and all property names with their values to the Output pane.
+  Nothing in the program is changed.
+*/
+def all
+try { all = logic.microblocks() } catch(Throwable t) { all = logic.microblocks }
+int n = 0
+for (def mb : all){
+  try{
+    def names = mb.propNames.collect { it.toString() }
+    if (names.any { it.toLowerCase().contains('number') || it.toLowerCase().contains('address') }){
+      n++
+      println("==== type=" + mb.type + " ref=" + mb.prop.'reference name')
+      for (String pn : names){
+        def v
+        try { v = mb.prop."$pn" } catch(Throwable t) { v = "<" + t.getClass().getSimpleName() + ">" }
+        println("   " + pn + " = " + v)
+      }
+    }
+  }catch(Throwable t){
+    println("error: " + t)
+  }
+}
+println("Dumped " + n + " microblock(s).")
