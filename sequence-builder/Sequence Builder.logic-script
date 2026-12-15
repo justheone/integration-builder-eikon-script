@@ -1,0 +1,244 @@
+/*
+  Sequence Builder (experimental)
+  Builds an EIKON control program from a library of pre-drawn .logicsymbol
+  templates, chosen by equipment type and options.
+
+  Based on the patterns in Integration Builder:
+  https://github.com/automatic-controls/integration-builder-eikon-script/
+  (BSD 3-Clause, Copyright (c) 2025, Dan Fox, Tyler Lee, Cameron Vogt)
+
+  Template library layout (under C:\WebCTRLx.x\resources\sequencebuilder):
+    templates\<equipment_type>\sections.txt
+    templates\<equipment_type>\*.logicsymbol
+
+  sections.txt: one section per line, in drawing order.
+    <file name> ; <option name, empty = always included>
+  Lines starting with # are comments.
+
+  Tokens such as {EQUIP} or {SAT_SP} inside figure text, display names,
+  descriptions, property page text and alarm/return text are replaced with
+  values typed in the GUI ("KEY=value" per line). {EQUIP} is always the
+  equipment name.
+*/
+import javax.swing.*;
+import java.awt.*;
+import java.awt.event.*;
+import java.nio.file.*;
+import java.util.regex.*;
+
+sbRoot = com.controlj.green.common.CJProductDirectories.getResourcesDir().toPath().resolve("sequencebuilder");
+sbTemplates = sbRoot.resolve("templates");
+if (!Files.isDirectory(sbTemplates)){
+  String s = "Sequence Builder templates folder not found: "+sbTemplates.toString();
+  println(s);
+  JOptionPane.showMessageDialog(null, s);
+  return;
+}
+
+// Microblock properties that may contain tokens. Others are left untouched.
+tokenProps = ['display name', 'description', 'property page text', 'alarm text', 'return text'];
+
+// Reads templates\<type>\sections.txt into a list of [file:Path, option:String]
+def readSections(Path typeDir){
+  def list = [];
+  Path f = typeDir.resolve("sections.txt");
+  if (!Files.exists(f)){
+    return list;
+  }
+  for (String line : Files.readAllLines(f, java.nio.charset.StandardCharsets.UTF_8)){
+    line = line.trim();
+    if (line.isEmpty() || line.startsWith("#")){
+      continue;
+    }
+    String[] parts = line.split(";", 2);
+    String file = parts[0].trim();
+    String opt = parts.length>1 ? parts[1].trim() : "";
+    list.add([file:typeDir.resolve(file), option:opt]);
+  }
+  return list;
+}
+
+def listTypes(){
+  def types = [];
+  Files.newDirectoryStream(sbTemplates).withCloseable { ds ->
+    for (Path p : ds){
+      if (Files.isDirectory(p) && Files.exists(p.resolve("sections.txt"))){
+        types.add(p.getFileName().toString());
+      }
+    }
+  }
+  return types.sort();
+}
+
+// Parses "KEY=value" lines
+def parseValues(String text){
+  def map = [:];
+  text.eachLine { String line ->
+    line = line.trim();
+    if (line.isEmpty() || line.startsWith("#")){
+      return;
+    }
+    int i = line.indexOf('=');
+    if (i>0){
+      map[line.substring(0,i).trim().toUpperCase()] = line.substring(i+1).trim();
+    }
+  }
+  return map;
+}
+
+def replaceTokens(String s, Map values){
+  if (s==null || s.indexOf('{')<0){
+    return s;
+  }
+  Matcher m = Pattern.compile("\\{([A-Za-z0-9_]++)\\}").matcher(s);
+  StringBuffer sb = new StringBuffer();
+  while (m.find()){
+    String key = m.group(1).toUpperCase();
+    String rep = values.containsKey(key) ? values[key] : m.group(0);
+    m.appendReplacement(sb, Matcher.quoteReplacement(rep));
+  }
+  m.appendTail(sb);
+  return sb.toString();
+}
+
+missingTokens = new TreeSet<String>();
+def noteMissing(String s){
+  if (s!=null){
+    Matcher m = Pattern.compile("\\{([A-Za-z0-9_]++)\\}").matcher(s);
+    while (m.find()){
+      missingTokens.add(m.group(1));
+    }
+  }
+}
+
+def generate(String eqType, Set<String> options, Map values){
+  def sections = readSections(sbTemplates.resolve(eqType));
+  int placed = 0;
+  for (def sec : sections){
+    if (!sec.option.isEmpty() && !options.contains(sec.option)){
+      println("skip "+sec.file.getFileName()+" (option '"+sec.option+"' not selected)");
+      continue;
+    }
+    if (!Files.exists(sec.file)){
+      println("MISSING template: "+sec.file);
+      continue;
+    }
+    String path = sec.file.toString();
+    println("append "+path);
+    logic.append {
+      symbol(path) {
+        microblocks {
+          for (String pn : this.tokenProps){
+            if (propNames.contains(pn)){
+              try{
+                def v = prop."$pn";
+                if (v instanceof String && v.indexOf('{')>=0){
+                  def nv = this.replaceTokens(v, values);
+                  prop."$pn" = nv;
+                  this.noteMissing(nv);
+                }
+              }catch(Throwable t){
+                println("could not set '"+pn+"': "+t.getMessage());
+              }
+            }
+          }
+        }
+        figures {
+          if (type.equals('text-figure') && delegate.text!=null && delegate.text.indexOf('{')>=0){
+            delegate.text = this.replaceTokens(delegate.text, values);
+            this.noteMissing(delegate.text);
+          }
+        }
+      }
+    }
+    placed++;
+  }
+  return placed;
+}
+
+// ---------------- GUI ----------------
+def types = listTypes();
+if (types.isEmpty()){
+  JOptionPane.showMessageDialog(null, "No equipment types found under "+sbTemplates+". Each type folder needs a sections.txt file.");
+  return;
+}
+
+JFrame frame = new JFrame("Sequence Builder");
+frame.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+JPanel panel = new JPanel(new GridBagLayout());
+GridBagConstraints c = new GridBagConstraints();
+c.insets = new Insets(4,6,4,6);
+c.fill = GridBagConstraints.HORIZONTAL;
+c.anchor = GridBagConstraints.NORTHWEST;
+
+JComboBox typeBox = new JComboBox(types as String[]);
+JTextField nameField = new JTextField("EF-1", 20);
+JPanel optionPanel = new JPanel();
+optionPanel.setLayout(new BoxLayout(optionPanel, BoxLayout.Y_AXIS));
+JTextArea valuesArea = new JTextArea("# KEY=value, one per line\n", 6, 30);
+def optionBoxes = [];
+
+def refreshOptions = {
+  optionPanel.removeAll();
+  optionBoxes.clear();
+  def opts = new LinkedHashSet<String>();
+  for (def s : readSections(sbTemplates.resolve(typeBox.getSelectedItem().toString()))){
+    if (!s.option.isEmpty()){
+      opts.add(s.option);
+    }
+  }
+  if (opts.isEmpty()){
+    optionPanel.add(new JLabel("(no options for this type)"));
+  }
+  for (String o : opts){
+    JCheckBox cb = new JCheckBox(o, true);
+    optionBoxes.add(cb);
+    optionPanel.add(cb);
+  }
+  optionPanel.revalidate();
+  optionPanel.repaint();
+};
+typeBox.addActionListener({ e -> refreshOptions() } as ActionListener);
+refreshOptions();
+
+c.gridx=0; c.gridy=0; panel.add(new JLabel("Equipment type"), c);
+c.gridx=1; panel.add(typeBox, c);
+c.gridx=0; c.gridy=1; panel.add(new JLabel("Equipment name {EQUIP}"), c);
+c.gridx=1; panel.add(nameField, c);
+c.gridx=0; c.gridy=2; panel.add(new JLabel("Options"), c);
+c.gridx=1; panel.add(optionPanel, c);
+c.gridx=0; c.gridy=3; panel.add(new JLabel("Values"), c);
+c.gridx=1; c.fill = GridBagConstraints.BOTH; c.weightx=1; c.weighty=1;
+panel.add(new JScrollPane(valuesArea), c);
+c.fill = GridBagConstraints.HORIZONTAL; c.weighty=0;
+
+JButton genButton = new JButton("Generate");
+genButton.addActionListener({ e ->
+  try{
+    def values = parseValues(valuesArea.getText());
+    values['EQUIP'] = nameField.getText().trim();
+    def opts = new HashSet<String>();
+    for (JCheckBox cb : optionBoxes){
+      if (cb.isSelected()){
+        opts.add(cb.getText());
+      }
+    }
+    missingTokens.clear();
+    int n = generate(typeBox.getSelectedItem().toString(), opts, values);
+    String msg = "Placed "+n+" section(s).";
+    if (!missingTokens.isEmpty()){
+      msg += "\nTokens without a value: "+missingTokens.join(", ");
+    }
+    println(msg);
+    JOptionPane.showMessageDialog(frame, msg);
+  }catch(Throwable t){
+    t.printStackTrace(out);
+    JOptionPane.showMessageDialog(frame, "Error: "+t.toString()+"\nSee the Output pane for details.");
+  }
+} as ActionListener);
+c.gridx=1; c.gridy=4; panel.add(genButton, c);
+
+frame.getContentPane().add(panel);
+frame.setSize(520, 460);
+frame.setLocationRelativeTo(null);
+frame.setVisible(true);

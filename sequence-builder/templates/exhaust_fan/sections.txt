@@ -1,0 +1,6 @@
+# Egzoz fanı (kaynak: dumbo_ef_sched_vfd.equipment)
+# <dosya> ; <seçenek, boş = her zaman>
+oa_conditions.logicsymbol ;
+program_color.logicsymbol ;
+run_conditions.logicsymbol ;
+ef_control.logicsymbol ;
